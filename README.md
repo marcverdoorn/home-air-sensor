@@ -40,7 +40,7 @@ Built on ESP-IDF and the Espressif Zigbee SDK. No ESPHome, no Wi-Fi, no cloud.
 - **Power and programming:** a USB-A plug. 5 V in, and USB Serial/JTAG on GPIO12/13 for flashing and the console.
 - **I2C:** SDA on GPIO6, SCL on GPIO7, 100 kHz, with 4.7 kΩ pull-ups on the board.
 - **Buttons:** S1 is reset (EN). S2 is the download strap (GPIO9). There is no user button and no LED, so factory reset works by [power cycling](#reset-and-move-to-another-network).
-- **Enclosure:** the board sits in a plastic enclosure. The SHT45 is on a PCB tab that sticks out of it. The calibration in `main/config.h` is for that layout.
+- **Enclosure:** a two-part plastic enclosure; the STEP files are in [`enclosure/`](enclosure/). The SHT45 is on a PCB tab that sticks out of it. The calibration in `main/config.h` is for that layout.
 
 ## Build
 
@@ -269,6 +269,7 @@ main/
   sensor_test.c       sensor self-test app (-DSENSOR_SELFTEST=ON)
   config.h            settings
   third_party/        Sensirion gas index algorithm (BSD-3-Clause)
+enclosure/            enclosure STEP files (front and back half)
 zigbee2mqtt/          Zigbee2MQTT external converter
 tools/                flashing, bring-up and console scripts
 partitions.csv        flash layout (64 KB NVS for Zigbee data)
