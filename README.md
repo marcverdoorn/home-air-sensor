@@ -1,5 +1,7 @@
 # Home Air Sensor
 
+![HomeAirSensorV1 board](hardware/HomeAirSensorV1_top.png)
+
 Firmware for **HomeAirSensorV1**, a small USB-powered Zigbee air-quality sensor. An ESP32-C6 reads temperature, humidity, CO2 and VOC, publishes them over Zigbee to Home Assistant (ZHA or Zigbee2MQTT), and acts as a Zigbee **router**, so each sensor also extends your mesh.
 
 | Value | Sensor | Zigbee cluster | Unit |
@@ -40,6 +42,7 @@ Built on ESP-IDF and the Espressif Zigbee SDK. No ESPHome, no Wi-Fi, no cloud.
 - **Power and programming:** a USB-A plug. 5 V in, and USB Serial/JTAG on GPIO12/13 for flashing and the console.
 - **I2C:** SDA on GPIO6, SCL on GPIO7, 100 kHz, with 4.7 kΩ pull-ups on the board.
 - **Buttons:** S1 is reset (EN). S2 is the download strap (GPIO9). There is no user button and no LED, so factory reset works by [power cycling](#reset-and-move-to-another-network).
+- **PCB:** the KiCad project, schematic PDF, Gerbers, BOM and pick-and-place files are in [`hardware/`](hardware/).
 - **Enclosure:** a two-part plastic enclosure; the STEP files are in [`enclosure/`](enclosure/). The SHT45 is on a PCB tab that sticks out of it. The calibration in `main/config.h` is for that layout.
 
 ## Build
@@ -269,6 +272,7 @@ main/
   sensor_test.c       sensor self-test app (-DSENSOR_SELFTEST=ON)
   config.h            settings
   third_party/        Sensirion gas index algorithm (BSD-3-Clause)
+hardware/             KiCad project, schematic PDF, Gerbers, BOM, renders
 enclosure/            enclosure STEP files (front and back half)
 zigbee2mqtt/          Zigbee2MQTT external converter
 tools/                flashing, bring-up and console scripts

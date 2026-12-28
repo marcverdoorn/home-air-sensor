@@ -7,3 +7,10 @@ managed_components/
 __pycache__/
 *.pyc
 logs/
+# KiCad local and cache files
+hardware/kicad/*.kicad_prl
+hardware/kicad/*-backups/
+hardware/kicad/fp-info-cache
+hardware/kicad/.history/
+hardware/kicad/*.lck
+hardware/kicad/3dmodels/
