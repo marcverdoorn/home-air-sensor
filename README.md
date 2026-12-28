@@ -276,4 +276,4 @@ partitions.csv        flash layout (64 KB NVS for Zigbee data)
 
 ## License
 
-See [LICENSE](LICENSE). The Sensirion gas index algorithm in `main/third_party/` is under its own BSD-3-Clause license; see `main/third_party/LICENSE`.
+MIT, see [LICENSE](LICENSE). The Sensirion gas index algorithm in `main/third_party/` is under its own BSD-3-Clause license; see `main/third_party/LICENSE`.
