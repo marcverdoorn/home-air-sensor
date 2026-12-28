@@ -14,6 +14,8 @@
 #define SCD41_SET_ASC                 0x2416
 #define SCD41_GET_DATA_READY          0xE4B8
 #define SCD41_READ_MEASUREMENT        0xEC05
+#define SCD41_READ_SERIAL             0x3682
+#define SCD41_POWER_DOWN              0x36E0
 
 static const char *TAG = "scd41";
 
@@ -52,6 +54,43 @@ static uint16_t temperature_offset_word(void)
     }
     /* SCD4x datasheet: word = Toffset[°C] * 2^16 / 175. */
     return (uint16_t)(offset_c * 65536.0f / 175.0f + 0.5f);
+}
+
+esp_err_t scd41_read_serial(uint64_t *serial)
+{
+    ESP_RETURN_ON_FALSE(serial, ESP_ERR_INVALID_ARG, TAG, "null");
+    esp_err_t stop = write_command(SCD41_STOP_PERIODIC);
+    if (stop != ESP_OK) {
+        ESP_LOGW(TAG, "serial stop: %s", esp_err_to_name(stop));
+    }
+    vTaskDelay(pdMS_TO_TICKS(500));
+    ESP_RETURN_ON_ERROR(write_command(SCD41_READ_SERIAL), TAG, "serial cmd");
+    vTaskDelay(pdMS_TO_TICKS(10));
+    uint8_t rx[9] = {0};
+    ESP_RETURN_ON_ERROR(i2c_bus_read(SCD41_I2C_ADDR, rx, sizeof(rx)), TAG, "serial read");
+    ESP_RETURN_ON_FALSE(word_crc_ok(&rx[0]) && word_crc_ok(&rx[3]) && word_crc_ok(&rx[6]), ESP_ERR_INVALID_CRC, TAG,
+                        "serial crc");
+    *serial = ((uint64_t)rx[0] << 40) | ((uint64_t)rx[1] << 32) | ((uint64_t)rx[3] << 24) | ((uint64_t)rx[4] << 16) |
+              ((uint64_t)rx[6] << 8) | rx[7];
+    return ESP_OK;
+}
+
+esp_err_t scd41_stop(void)
+{
+    return write_command(SCD41_STOP_PERIODIC);
+}
+
+esp_err_t scd41_power_down(void)
+{
+    esp_err_t stop = write_command(SCD41_STOP_PERIODIC);
+    if (stop != ESP_OK) {
+        ESP_LOGW(TAG, "stop before power down: %s", esp_err_to_name(stop));
+    }
+    vTaskDelay(pdMS_TO_TICKS(500));
+    ESP_RETURN_ON_ERROR(write_command(SCD41_POWER_DOWN), TAG, "power down");
+    vTaskDelay(pdMS_TO_TICKS(2));
+    ESP_LOGI(TAG, "powered down");
+    return ESP_OK;
 }
 
 esp_err_t scd41_start(void)

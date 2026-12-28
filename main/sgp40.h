@@ -7,6 +7,11 @@
 /* Call once before the 1 Hz read loop. */
 void sgp40_init(void);
 
+esp_err_t sgp40_read_serial(uint64_t *serial);
+
+/* Turn the hotplate off. Idle until the next measure command. */
+esp_err_t sgp40_heater_off(void);
+
 /*
  * One compensated raw measurement plus one VOC-index update.
  * temperature_c and humidity_rh come from the SHT45.

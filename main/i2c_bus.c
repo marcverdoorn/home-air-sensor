@@ -73,6 +73,12 @@ esp_err_t i2c_bus_init(void)
     return ESP_OK;
 }
 
+esp_err_t i2c_bus_probe(uint8_t address)
+{
+    ESP_RETURN_ON_FALSE(s_bus, ESP_ERR_INVALID_STATE, TAG, "bus not started");
+    return i2c_master_probe(s_bus, address, pdMS_TO_TICKS(I2C_TIMEOUT_MS));
+}
+
 esp_err_t i2c_bus_write(uint8_t address, const uint8_t *data, size_t length)
 {
     i2c_master_dev_handle_t device = device_for(address);

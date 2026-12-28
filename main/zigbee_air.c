@@ -33,10 +33,21 @@ static const uint8_t s_voc_reliability = EZB_ZCL_ANALOG_INPUT_RELIABILITY_NO_FAU
 static const uint32_t s_voc_application_type = EZB_ZCL_AI_COUNT_UNITLESS_COUNT;
 
 static atomic_bool s_stack_ready;
+static bool s_factory_reset_at_start;
 static esp_timer_handle_t s_retry_timer;
 static ezb_bdb_comm_mode_mask_t s_retry_mode;
 
-static void schedule_commissioning(ezb_bdb_comm_mode_mask_t mode);
+static void schedule_commissioning(ezb_bdb_comm_mode_mask_t mode, uint32_t delay_ms);
+
+static void apply_tx_power(void)
+{
+    int8_t before = 127;
+    int8_t after = 127;
+    ezb_get_tx_power(&before);
+    ezb_set_tx_power((int8_t)ZIGBEE_TX_POWER_DBM);
+    ezb_get_tx_power(&after);
+    ESP_LOGI(TAG, "TX power %d dBm -> requested %d dBm, now %d dBm", before, ZIGBEE_TX_POWER_DBM, after);
+}
 
 static int16_t temperature_to_zcl(float temperature_c)
 {
@@ -70,27 +81,94 @@ static float co2_to_zcl(uint16_t co2_ppm)
     return fraction;
 }
 
-static void commissioning_timer_cb(void *arg)
+/* Runs in the Zigbee task (posted through the task queue), so no lock is taken. */
+static void commissioning_cb(void *ctx)
 {
-    (void)arg;
-    if (!esp_zigbee_lock_acquire(pdMS_TO_TICKS(1000))) {
-        ESP_LOGW(TAG, "commissioning retry deferred, zigbee task busy");
-        schedule_commissioning(s_retry_mode);
-        return;
-    }
+    (void)ctx;
     ezb_err_t err = ezb_bdb_start_top_level_commissioning(s_retry_mode);
-    esp_zigbee_lock_release();
     if (err != EZB_ERR_NONE) {
         ESP_LOGW(TAG, "commissioning retry failed: 0x%04x", err);
-        schedule_commissioning(s_retry_mode);
+        schedule_commissioning(s_retry_mode, ZIGBEE_STEER_RETRY_S * 1000U);
     }
 }
 
-static void schedule_commissioning(ezb_bdb_comm_mode_mask_t mode)
+/* esp_timer task. Only hands the work to the Zigbee task, never blocks. */
+static void commissioning_timer_cb(void *arg)
+{
+    (void)arg;
+    if (esp_zigbee_task_queue_post(commissioning_cb, NULL) != ESP_OK) {
+        ESP_LOGW(TAG, "commissioning retry deferred, zigbee queue full");
+        schedule_commissioning(s_retry_mode, ZIGBEE_STEER_RETRY_S * 1000U);
+    }
+}
+
+static void schedule_commissioning(ezb_bdb_comm_mode_mask_t mode, uint32_t delay_ms)
 {
     s_retry_mode = mode;
     esp_timer_stop(s_retry_timer);
-    ESP_ERROR_CHECK(esp_timer_start_once(s_retry_timer, (uint64_t)ZIGBEE_STEER_RETRY_S * 1000000ULL));
+    ESP_ERROR_CHECK(esp_timer_start_once(s_retry_timer, (uint64_t)delay_ms * 1000ULL));
+}
+
+static void factory_reset_cb(void *ctx)
+{
+    (void)ctx;
+    ESP_LOGW(TAG, "Factory reset: clearing the Zigbee network and restarting");
+    esp_zigbee_factory_reset();
+}
+
+void zigbee_air_request_factory_reset(void)
+{
+    if (esp_zigbee_task_queue_post(factory_reset_cb, NULL) != ESP_OK) {
+        ESP_LOGE(TAG, "factory reset request failed, zigbee task not running");
+    }
+}
+
+static unsigned s_scan_count;
+
+static void scan_result_cb(ezb_nwk_active_scan_result_t *result, void *user_ctx)
+{
+    (void)user_ctx;
+    if (!result) {
+        ESP_LOGI(TAG, "SCAN   done, %u beacon(s) heard", s_scan_count);
+        return;
+    }
+    s_scan_count++;
+    ESP_LOGI(TAG, "SCAN   channel %2u  PAN 0x%04hx  extended 0x%016llx  from 0x%04hx  permit-join %s  router slots %s",
+             result->channel_number, result->panid, (unsigned long long)result->extpanid.u64, result->shortaddr,
+             result->permit_join ? "OPEN" : "closed", result->router_capacity ? "yes" : "no");
+}
+
+static void scan_cb(void *ctx)
+{
+    (void)ctx;
+    s_scan_count = 0;
+    const ezb_nwk_scan_req_t req = {
+        .scan_type = EZB_NWK_SCAN_TYPE_ACTIVE,
+        .scan_duration = 5,
+        .scan_channels = ZIGBEE_PRIMARY_CHANNEL_MASK,
+        .active_scan_cb = scan_result_cb,
+        .user_ctx = NULL,
+    };
+    ESP_LOGI(TAG, "SCAN   start, channels 11-26 (about 9 s)");
+    ezb_err_t err = ezb_nwk_scan(&req);
+    if (err != EZB_ERR_NONE) {
+        ESP_LOGW(TAG, "SCAN   refused: 0x%04x (stack busy steering, try again in a few seconds)", err);
+    }
+}
+
+void zigbee_air_request_scan(void)
+{
+    if (esp_zigbee_task_queue_post(scan_cb, NULL) != ESP_OK) {
+        ESP_LOGE(TAG, "scan request failed, zigbee task not running");
+    }
+}
+
+static void log_network(const char *what)
+{
+    ezb_extpanid_t extended_pan_id;
+    ezb_nwk_get_extended_panid(&extended_pan_id);
+    ESP_LOGI(TAG, "%s: PAN 0x%04hx, extended 0x%llx, channel %d, short 0x%04hx", what, ezb_nwk_get_panid(),
+             (unsigned long long)extended_pan_id.u64, ezb_nwk_get_current_channel(), ezb_nwk_get_short_address());
 }
 
 static void configure_report(uint16_t cluster_id, uint16_t attr_id, ezb_zcl_attr_variable_t delta)
@@ -143,6 +221,10 @@ static bool esp_zigbee_app_signal_handler(const ezb_app_signal_t *app_signal)
 
     switch (signal_type) {
     case EZB_ZDO_SIGNAL_SKIP_STARTUP:
+        if (s_factory_reset_at_start) {
+            /* Requested by the power-cycle sequence. Clears NVS datasets and restarts. */
+            factory_reset_cb(NULL);
+        }
         ESP_LOGI(TAG, "Initialize Zigbee stack");
         ezb_bdb_start_top_level_commissioning(EZB_BDB_MODE_INITIALIZATION);
         break;
@@ -151,32 +233,35 @@ static bool esp_zigbee_app_signal_handler(const ezb_app_signal_t *app_signal)
         ezb_bdb_comm_status_t status = *((ezb_bdb_comm_status_t *)ezb_app_signal_get_params(app_signal));
         if (status == EZB_BDB_STATUS_SUCCESS) {
             atomic_store(&s_stack_ready, true);
+            apply_tx_power();
             configure_reporting();
-            ESP_LOGI(TAG, "Device started in%s factory-new mode", ezb_bdb_is_factory_new() ? "" : " non");
             if (ezb_bdb_is_factory_new()) {
-                ESP_LOGI(TAG, "Searching for a network on channels 11-26");
+                ESP_LOGI(TAG, "Device started factory-new. Searching for a network on channels 11-26");
                 ezb_bdb_start_top_level_commissioning(EZB_BDB_MODE_NETWORK_STEERING);
             } else {
-                ESP_LOGI(TAG, "Rejoining the saved network");
+                /* With router rejoin required, success here means the rejoin was answered over the air. */
+                log_network("Rejoined the saved network");
             }
         } else {
-            ESP_LOGW(TAG, "%s failed (0x%02x), retrying", ezb_app_signal_to_string(signal_type), status);
-            schedule_commissioning(EZB_BDB_MODE_INITIALIZATION);
+            /*
+             * A non-factory-new router whose rejoin failed keeps its network and
+             * retries. The coordinator may just be down. To move the board to
+             * another network, use the power-cycle factory reset.
+             */
+            ESP_LOGW(TAG, "%s failed (0x%02x), %s, retrying in %d s", ezb_app_signal_to_string(signal_type), status,
+                     ezb_bdb_is_factory_new() ? "initialization" : "rejoin of saved network", ZIGBEE_STEER_RETRY_S);
+            schedule_commissioning(EZB_BDB_MODE_INITIALIZATION, ZIGBEE_STEER_RETRY_S * 1000U);
         }
         break;
     }
     case EZB_BDB_SIGNAL_STEERING: {
         ezb_bdb_comm_status_t status = *((ezb_bdb_comm_status_t *)ezb_app_signal_get_params(app_signal));
         if (status == EZB_BDB_STATUS_SUCCESS) {
-            ezb_extpanid_t extended_pan_id;
-            ezb_nwk_get_extended_panid(&extended_pan_id);
             configure_reporting();
-            ESP_LOGI(TAG, "Joined network: PAN 0x%04hx, extended 0x%llx, channel %d, short 0x%04hx",
-                     ezb_nwk_get_panid(), (unsigned long long)extended_pan_id.u64, ezb_nwk_get_current_channel(),
-                     ezb_nwk_get_short_address());
+            log_network("Joined network");
         } else {
             ESP_LOGW(TAG, "Network steering failed (0x%02x), retrying in %d s", status, ZIGBEE_STEER_RETRY_S);
-            schedule_commissioning(EZB_BDB_MODE_NETWORK_STEERING);
+            schedule_commissioning(EZB_BDB_MODE_NETWORK_STEERING, ZIGBEE_STEER_RETRY_S * 1000U);
         }
         break;
     }
@@ -187,7 +272,17 @@ static bool esp_zigbee_app_signal_handler(const ezb_app_signal_t *app_signal)
     }
     case EZB_ZDO_SIGNAL_LEAVE: {
         const ezb_zdo_signal_leave_params_t *params = ezb_app_signal_get_params(app_signal);
-        ESP_LOGI(TAG, "Left network, type 0x%02x", params->leave_type);
+        if (params->leave_type == EZB_ZDO_LEAVE_TYPE_RESET) {
+            /*
+             * Removed from the network (ZHA/Z2M "remove"). Start clean: clear
+             * every dataset, bindings included, and restart. The board comes back
+             * factory-new and searches for a network to join.
+             */
+            ESP_LOGW(TAG, "Left network (removed), resetting to factory-new");
+            atomic_store(&s_stack_ready, false);
+            factory_reset_cb(NULL);
+        }
+        ESP_LOGI(TAG, "Left network with rejoin, type 0x%02x", params->leave_type);
         break;
     }
     default:
@@ -365,9 +460,16 @@ static void zigbee_task(void *arg)
     };
 
     ESP_ERROR_CHECK(esp_zigbee_init(&config));
+    apply_tx_power();
     ezb_aps_secur_enable_distributed_security(false);
     /* Primary mask is channels 11–26. A secondary mask of 0 is rejected, so leave it unset. */
     ESP_ERROR_CHECK(ezb_bdb_set_primary_channel_set(ZIGBEE_PRIMARY_CHANNEL_MASK));
+    /*
+     * On a reboot with a saved network, rejoin over the air instead of assuming
+     * the network is still there. Without this, a router whose network is gone
+     * (or whose earlier join never finished) sits silently on the old PAN.
+     */
+    ezb_bdb_set_router_rejoin_required(true);
     ESP_ERROR_CHECK(ezb_app_signal_add_handler(esp_zigbee_app_signal_handler));
     ESP_ERROR_CHECK(create_endpoint());
     ESP_ERROR_CHECK(esp_zigbee_start(false));
@@ -377,8 +479,9 @@ static void zigbee_task(void *arg)
     vTaskDelete(NULL);
 }
 
-void zigbee_air_start(void)
+void zigbee_air_start(bool factory_reset)
 {
+    s_factory_reset_at_start = factory_reset;
     if (xTaskCreate(zigbee_task, "zigbee", 10240, NULL, 5, NULL) != pdPASS) {
         ESP_LOGE(TAG, "failed to start the zigbee task");
     }

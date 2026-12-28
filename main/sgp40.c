@@ -9,7 +9,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-#define SGP40_MEASURE_RAW 0x260F
+#define SGP40_MEASURE_RAW  0x260F
+#define SGP40_READ_SERIAL  0x3682
+#define SGP40_HEATER_OFF   0x3615
 
 static GasIndexAlgorithmParams s_voc;
 
@@ -35,6 +37,30 @@ void sgp40_init(void)
 {
     GasIndexAlgorithm_init_with_sampling_interval(&s_voc, GasIndexAlgorithm_ALGORITHM_TYPE_VOC,
                                                   SENSOR_PERIOD_MS / 1000.0f);
+}
+
+esp_err_t sgp40_heater_off(void)
+{
+    const uint8_t tx[2] = {(uint8_t)(SGP40_HEATER_OFF >> 8), (uint8_t)SGP40_HEATER_OFF};
+    ESP_RETURN_ON_ERROR(i2c_bus_write(SGP40_I2C_ADDR, tx, sizeof(tx)), "sgp40", "heater off");
+    vTaskDelay(pdMS_TO_TICKS(1));
+    return ESP_OK;
+}
+
+esp_err_t sgp40_read_serial(uint64_t *serial)
+{
+    ESP_RETURN_ON_FALSE(serial, ESP_ERR_INVALID_ARG, "sgp40", "null");
+    const uint8_t tx[2] = {(uint8_t)(SGP40_READ_SERIAL >> 8), (uint8_t)SGP40_READ_SERIAL};
+    ESP_RETURN_ON_ERROR(i2c_bus_write(SGP40_I2C_ADDR, tx, sizeof(tx)), "sgp40", "serial cmd");
+    vTaskDelay(pdMS_TO_TICKS(10));
+    uint8_t rx[9] = {0};
+    ESP_RETURN_ON_ERROR(i2c_bus_read(SGP40_I2C_ADDR, rx, sizeof(rx)), "sgp40", "serial read");
+    ESP_RETURN_ON_FALSE(sensirion_crc8(rx, 2) == rx[2] && sensirion_crc8(&rx[3], 2) == rx[5] &&
+                            sensirion_crc8(&rx[6], 2) == rx[8],
+                        ESP_ERR_INVALID_CRC, "sgp40", "serial crc");
+    *serial = ((uint64_t)rx[0] << 40) | ((uint64_t)rx[1] << 32) | ((uint64_t)rx[3] << 24) | ((uint64_t)rx[4] << 16) |
+              ((uint64_t)rx[6] << 8) | rx[7];
+    return ESP_OK;
 }
 
 esp_err_t sgp40_read_voc_index(float temperature_c, float humidity_rh, int32_t *voc_index, uint16_t *raw_ticks)
